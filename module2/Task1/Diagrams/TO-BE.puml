@@ -1,0 +1,126 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title C4 Container Diagram — AdScale (TO-BE)
+
+' ====================== Акторы ======================
+Person(advertiser, "Рекламодатель", "Управляет кампаниями, бюджетами и ставками через личный кабинет")
+Person_Ext(endUser, "Пользователь сайта/приложения", "Просматривает рекламу, кликает по баннерам")
+
+System_Ext(dspPartner, "DSP-партнёр", "Отправляет bid-requests, получает bid-responses по OpenRTB")
+System_Ext(paymentGateway, "Платёжный шлюз", "Обработка пополнения рекламных бюджетов")
+
+' ====================== Система ======================
+System_Boundary(system, "AdScale") {
+
+    ContainerQueue(deliveryQueue, "Delivery queue", "RabbitMQ", "Показы/клики")
+    ContainerQueue(adsQueue, "Ads queue", "RabbitMQ", "Обновление данных от рекламодателя")
+
+     System_Boundary(cabinet, "Advertiser") {
+        Container(advertiserProxy, "Reverse Proxy", "Nginx", "Входная точка")
+        Container(adCabinet, "Advertiser Service", "Node.js", "Кабинет рекламодателя")
+        Container(cabinetUI, "Advertiser Dashboard", "Javascript", "Web UI: управление кампаниями, отчётность")
+        ContainerDb(advertiserDB, "Advertiser DB", "PostgreSQL", "Данные пользователей")
+
+        Rel(advertiser, cabinetUI, "Управляет кампаниями и бюджетами")
+        Rel(cabinetUI, advertiserProxy, "Запросы аналитики и управление рекламой", "HTTPS")
+        Rel(advertiserProxy, adCabinet, "Запросы аналитики и управление рекламой", "gRPC")
+        Rel(adCabinet, adsQueue, "Обновление рекламы", "producer")
+        Rel(adCabinet, advertiserDB, "CRUD-операции", "JDBC")
+     }
+
+     System_Boundary(finances, "Finances") {
+        Container(financialService, "Financial Service", "Go", "Списание средств, выставление счетов, управление балансами")
+        ContainerDb(financialDB, "Finance DB", "PostgreSQL", "Финансы")
+
+        Rel(adCabinet, financialService, "Управление финансами", "gRPC")
+        Rel(financialService, financialDB, "Транзакции и балансы", "JDBC")
+     }
+
+    System_Boundary(ads, "Ads") {
+        Container(adsProxy, "Advertiser handler", "Go", "Управление рекламой рекламодателем")
+        Container(dspProxy, "Reverse Proxy", "Nginx", "Балансирует нагрузку")
+        Container(adServer, "Ad Server", "C++, Go, 3 реплики", "Определяет пользователя, подбирает кандидатов в рекламу")
+
+        System_Boundary(adsDB, "Ads DB") {
+            ContainerDb(adsDBMaster, "Master", "PostgreSQL", "Таргетинг")
+            ContainerDb(adsDBReplica, "Replica", "PostgreSQL", "Таргетинг")
+        }
+
+        System_Boundary(adsCache, "Ads Cache") {
+            ContainerDb(adsCacheMaster, "Master", "Redis", "Таргетинг")
+            ContainerDb(adsCacheReplica, "Replica", "Redis", "Таргетинг")
+        }
+
+        Rel(adsProxy, adsDBMaster, "Обновление данных от рекламодателя", "JDBC")
+        Rel(adServer, adsCacheMaster, "Кэширование горячих данных таргетинга", "TCP")
+        Rel(adServer, adsDBReplica, "Чтение данных для таргетинга", "JDBC")
+        Rel(adServer, adsCacheReplica, "Чтение данных для таргетинга", "TCP")
+        Rel(adsQueue, adsProxy, "Обновление данных таргетинга", "consumer")
+        Rel_U(dspProxy, adServer, "Bid-requests / responses", "gRPC")
+    }
+
+    System_Boundary(auction, "Auction") {
+        Container(auctionServer, "Auction server", "Go, 3 реплики", "Обновляет данные по запросам рекламодателя")
+        Container(auctionEngine, "Auction Engine", "C++, 3 реплики", "Взвешивание ставок, бизнес-правила, расчёт победителя аукциона")
+
+        System_Boundary(auctionDB, "Auction DB") {
+            ContainerDb(auctionDBMaster, "Master", "PostgreSQL", "Ставки и кампании")
+            ContainerDb(auctionDBReplica, "Replica", "PostgreSQL", "Ставки и кампании")
+        }
+
+        System_Boundary(auctionCache, "Auction Cache") {
+            ContainerDb(auctionCacheMaster, "Master", "Redis", "Ставки и кампании")
+            ContainerDb(auctionCacheReplica, "Replica", "Redis", "Ставки и кампании")
+        }
+
+        Rel(auctionServer, auctionDBMaster, "Обновление данных от рекламодателя", "JDBC")
+        Rel(auctionEngine, auctionCacheMaster, "Кэширование горячих данных ставок и кампаний", "JDBC")
+        Rel(auctionEngine, auctionDBReplica, "Читает ставки и кампании", "JDBC / Sync")
+        Rel(auctionEngine, auctionCacheReplica, "Читает ставки и кампании", "TCP / Sync")
+        Rel(adsQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
+        Rel(adServer, auctionEngine, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
+    }
+
+    System_Boundary(delivery, "Delivery") {
+        Container(deliveryProxy, "Reverse Proxy", "Nginx", "Входная точка для внешнего трафика")
+        Container(deliveryGateway, "API Gateway", "Go, 3 реплики", "Маршрутизирует запросы на нужный сервис")
+        Container(deliveryService, "DSP Delivery Service", "Node.js, 3 реплики", "Формирует HTML/JS-разметку баннера для партнера")
+        Container(userDeliveryService, "User Delivery Service", "Node.js, 3 реплики", "Формирует HTML/JS-разметку баннера для пользователя")
+
+        Rel_U(endUser, deliveryProxy, "Просмотр рекламы и клики", "HTTPS")
+        Rel(deliveryProxy, deliveryGateway, "Просмотр рекламы и клики", "gRPC")
+        Rel(deliveryGateway, deliveryService, "Получает креативы для партнера", "gRPC")
+        Rel(deliveryGateway, userDeliveryService, "Просмотр рекламы и клики", "gRPC")
+        Rel(userDeliveryService, deliveryQueue, "Регистрирует показы/клики", "producer")
+        Rel(auctionEngine, deliveryGateway, "Передаёт победителя аукциона и получает креатив", "gRPC")
+    }
+
+    System_Boundary(stats, "Stats and analytics") {
+        Container(analyticsService, "Analytics Service", "Python", "Аналитические SQL-запросы по production-БД")
+        Container(statsService, "Statistics Service", "Python", "Запись кликов и показов")
+        ContainerDb(statsDBMaster, "Master", "Clickhouse", "Аналитика")
+        ContainerDb(statsDBReplica, "Replica", "Clickhouse", "Аналитика")
+
+        Rel(deliveryQueue, statsService, "События показов/кликов", "consumer")
+        Rel(statsService, statsDBMaster, "Пакетная запись событий", "TCP")
+        Rel(analyticsService, statsDBReplica, "Тяжёлые аналитические запросы", "JDBC")
+        Rel(adCabinet, analyticsService, "Запросы аналитики", "gRPC")
+    }
+}
+
+' ====================== Внешние связи ======================
+
+Rel_U(dspPartner, dspProxy, "Bid-requests / responses", "HTTPS / OpenRTB")
+Rel(financialService, paymentGateway, "Пополнение бюджета", "HTTPS / REST")
+
+
+note left of deliveryService
+  Не пишет показы в очередь, показы придут через "User Delivery Service"
+end note
+
+note right of adsQueue
+  Данные рекламодателя для показа рекламы могут обновляться с задержкой
+end note
+
+@enduml
