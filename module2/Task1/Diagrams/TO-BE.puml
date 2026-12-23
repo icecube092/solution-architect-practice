@@ -14,10 +14,10 @@ System_Ext(paymentGateway, "Платёжный шлюз", "Обработка п
 System_Boundary(system, "AdScale") {
 
     ContainerQueue(deliveryQueue, "Delivery queue", "RabbitMQ", "Показы/клики")
-    ContainerQueue(adsQueue, "Ads queue", "RabbitMQ", "Обновление данных от рекламодателя")
+    ContainerQueue(advertiserQueue, "Advertiser queue", "RabbitMQ", "Обновление данных от рекламодателя")
 
      System_Boundary(cabinet, "Advertiser") {
-        Container(advertiserProxy, "Reverse Proxy", "Nginx", "Входная точка")
+        Container(advertiserProxy, "API Gateway", "Envoy", "Преобразование HTTPS, аутентификация, circuit breaker, logs, rate limiting")
         Container(adCabinet, "Advertiser Service", "Node.js", "Кабинет рекламодателя")
         Container(cabinetUI, "Advertiser Dashboard", "Javascript", "Web UI: управление кампаниями, отчётность")
         ContainerDb(advertiserDB, "Advertiser DB", "PostgreSQL", "Данные пользователей")
@@ -25,7 +25,7 @@ System_Boundary(system, "AdScale") {
         Rel(advertiser, cabinetUI, "Управляет кампаниями и бюджетами")
         Rel(cabinetUI, advertiserProxy, "Запросы аналитики и управление рекламой", "HTTPS")
         Rel(advertiserProxy, adCabinet, "Запросы аналитики и управление рекламой", "gRPC")
-        Rel(adCabinet, adsQueue, "Обновление рекламы", "producer")
+        Rel(adCabinet, advertiserQueue, "Обновление рекламы", "producer")
         Rel(adCabinet, advertiserDB, "CRUD-операции", "JDBC")
      }
 
@@ -39,8 +39,8 @@ System_Boundary(system, "AdScale") {
 
     System_Boundary(ads, "Ads") {
         Container(adsProxy, "Advertiser handler", "Go", "Управление рекламой рекламодателем")
-        Container(dspProxy, "Reverse Proxy", "Nginx", "Балансирует нагрузку")
         Container(adServer, "Ad Server", "C++, Go, 3 реплики", "Определяет пользователя, подбирает кандидатов в рекламу")
+        ContainerQueue(adsQueue, "Ads queue", "RabbitMQ", "Задания от Ad Server")
 
         System_Boundary(adsDB, "Ads DB") {
             ContainerDb(adsDBMaster, "Master", "PostgreSQL", "Таргетинг")
@@ -53,16 +53,19 @@ System_Boundary(system, "AdScale") {
         }
 
         Rel(adsProxy, adsDBMaster, "Обновление данных от рекламодателя", "JDBC")
-        Rel(adServer, adsCacheMaster, "Кэширование горячих данных таргетинга", "TCP")
+        Rel(adsProxy, adsCacheMaster, "Кэширование горячих данных таргетинга", "TCP")
         Rel(adServer, adsDBReplica, "Чтение данных для таргетинга", "JDBC")
         Rel(adServer, adsCacheReplica, "Чтение данных для таргетинга", "TCP")
-        Rel(adsQueue, adsProxy, "Обновление данных таргетинга", "consumer")
-        Rel_U(dspProxy, adServer, "Bid-requests / responses", "gRPC")
+        Rel(advertiserQueue, adsProxy, "Обновление данных таргетинга", "consumer")
+        Rel(adServer, adsQueue, "Задание на обновление данных после обработки", "producer")
+        Rel(adsQueue, adsProxy, "Задание на обновление данных после обработки", "consumer")
     }
 
     System_Boundary(auction, "Auction") {
+        Container(dspProxy, "API Gateway", "Envoy", "Преобразование OpenRTB, аутентификация, circuit breaker, logs, rate limiting")
         Container(auctionServer, "Auction server", "Go, 3 реплики", "Обновляет данные по запросам рекламодателя")
         Container(auctionEngine, "Auction Engine", "C++, 3 реплики", "Взвешивание ставок, бизнес-правила, расчёт победителя аукциона")
+        ContainerQueue(auctionQueue, "Auction queue", "RabbitMQ", "Задания от Auction Server")
 
         System_Boundary(auctionDB, "Auction DB") {
             ContainerDb(auctionDBMaster, "Master", "PostgreSQL", "Ставки и кампании")
@@ -75,25 +78,25 @@ System_Boundary(system, "AdScale") {
         }
 
         Rel(auctionServer, auctionDBMaster, "Обновление данных от рекламодателя", "JDBC")
-        Rel(auctionEngine, auctionCacheMaster, "Кэширование горячих данных ставок и кампаний", "JDBC")
+        Rel(auctionServer, auctionCacheMaster, "Кэширование горячих данных ставок и кампаний", "JDBC")
         Rel(auctionEngine, auctionDBReplica, "Читает ставки и кампании", "JDBC / Sync")
         Rel(auctionEngine, auctionCacheReplica, "Читает ставки и кампании", "TCP / Sync")
-        Rel(adsQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
+        Rel(advertiserQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
         Rel(adServer, auctionEngine, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
+        Rel(dspProxy, auctionEngine, "Bid-requests / responses", "gRPC")
+        Rel(auctionEngine, auctionQueue, "Задание на обновление данных после обработки", "producer")
+        Rel(auctionQueue, auctionServer, "Задание на обновление данных после обработки", "consumer")
     }
 
     System_Boundary(delivery, "Delivery") {
-        Container(deliveryProxy, "Reverse Proxy", "Nginx", "Входная точка для внешнего трафика")
-        Container(deliveryGateway, "API Gateway", "Go, 3 реплики", "Маршрутизирует запросы на нужный сервис")
+        Container(deliveryProxy, "API Gateway", "Envoy", "Преобразование HTTPS, circuit breaker, logs, rate limiting")
         Container(deliveryService, "DSP Delivery Service", "Node.js, 3 реплики", "Формирует HTML/JS-разметку баннера для партнера")
         Container(userDeliveryService, "User Delivery Service", "Node.js, 3 реплики", "Формирует HTML/JS-разметку баннера для пользователя")
 
         Rel_U(endUser, deliveryProxy, "Просмотр рекламы и клики", "HTTPS")
-        Rel(deliveryProxy, deliveryGateway, "Просмотр рекламы и клики", "gRPC")
-        Rel(deliveryGateway, deliveryService, "Получает креативы для партнера", "gRPC")
-        Rel(deliveryGateway, userDeliveryService, "Просмотр рекламы и клики", "gRPC")
+        Rel(deliveryProxy, userDeliveryService, "Просмотр рекламы и клики", "gRPC")
         Rel(userDeliveryService, deliveryQueue, "Регистрирует показы/клики", "producer")
-        Rel(auctionEngine, deliveryGateway, "Передаёт победителя аукциона и получает креатив", "gRPC")
+        Rel(auctionEngine, deliveryService, "Передаёт победителя аукциона и получает креатив", "gRPC")
     }
 
     System_Boundary(stats, "Stats and analytics") {
@@ -119,7 +122,7 @@ note left of deliveryService
   Не пишет показы в очередь, показы придут через "User Delivery Service"
 end note
 
-note right of adsQueue
+note right of advertiserQueue
   Данные рекламодателя для показа рекламы могут обновляться с задержкой
 end note
 

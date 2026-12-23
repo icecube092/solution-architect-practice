@@ -1,0 +1,60 @@
+@startuml
+
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+title C4 Component Diagram — Bidding service for DSP
+
+Container_Ext(dsp, "DSP", "Партнерская система")
+Container(alertManager, "Alert manager", "Управление алертами")
+
+ContainerDb(redis, "Redis cluster")
+ContainerDb(prom, "Prometheus", "Хранилище метрик")
+ContainerDb(elk, "ELK", "Хранилище логов и трассировок")
+ContainerQueue(queue, "Auction queue")
+
+Container(proxy, "Reverse Proxy", "Точка входа в систему")
+Container(api, "API Gateway", "Envoy", "Преобразование OpenRTB, аутентификация, circuit breaker, logs, rate limiting")
+Container(delivery, "Delivery Service")
+
+Boundary(service, "Auction engine instance", "container") {
+    Component(controller, "OpenRTB controller", "Обработка входящих запросов")
+    Component(business, "Business logic", "Логика обработки")
+    Component(bidder, "Bidder", "Взвешивание ставок")
+    Component(winner, "Winner", "Определение победителя")
+    Component(deliveryFacade, "Delivery facade", "Получение баннеров")
+    Component(templaterCB, "Circuit breaker", "Прерывания при отказах")
+    Component(updater, "Updater", "Обновление данных после аукциона")
+    Component(redisRetry, "Cache retryer", "Повторяет запросы в кэш", "3 линейных повтора по 10мс")
+    Component(queueRetry, "Queue retryer", "Повторяет запросы на запись")
+    Component(deliveryRetry, "Delivery retryer", "Повторяет запросы к сервису", "3 линейных повтора по 10мс")
+    Component(metrics, "Metrics publisher", "Точка сбора метрик сервиса")
+    Component(logger, "Logger", "Точка сбора логов сервиса")
+}
+
+Rel(dsp, proxy, "Bid requests / responses", "HTTPS / OpenRTB")
+Rel(proxy, api, "Проброс запросов", "HTTP")
+Rel(api, controller, "Проброс запросов", "gRPC")
+Rel(prom, api, "Сбор метрик", "HTTP")
+BiRel(api, elk, "Трассировка / сбор логов", "Stdout + HTTPS")
+Rel(prom, metrics, "Сбор метрик", "HTTP")
+Rel(api, alertManager, "Алерты при превышении latency/отказах", "HTTPS")
+
+Rel(controller, business, "Uses", "Internal call")
+Rel(controller, winner, "Uses", "Internal call")
+Rel(controller, bidder, "Uses", "Internal call")
+Rel(controller, deliveryFacade, "Uses", "Internal call")
+Rel(controller, updater, "Uses", "Internal call")
+BiRel(logger, elk, "Сбор логов", "Stdout")
+
+Rel(deliveryFacade, deliveryRetry, "Получение креативов", "Internal call")
+Rel(deliveryRetry, templaterCB, "Получение креативов", "Internal call")
+Rel(templaterCB, delivery, "Получение креативов", "gRPC")
+
+Rel(business, redisRetry, "Получение кампаний", "Internal call")
+Rel(bidder, redisRetry, "Получение ставок", "Internal call")
+Rel(redisRetry, redis, "Получение кампаний", "TCP")
+Rel(redisRetry, redis, "Получение ставок", "TCP")
+Rel(updater, queueRetry, "Задание на обновление данных", "Internal call")
+Rel(queueRetry, queue, "Задание на обновление данных", "TCP")
+
+@enduml
