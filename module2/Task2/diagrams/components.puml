@@ -2,59 +2,76 @@
 
 !include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
 
-title C4 Component Diagram — Bidding service for DSP
+title C4 Component Diagram — Auction Engine (RTB-сервис для интеграции с DSP)
 
-Container_Ext(dsp, "DSP", "Партнерская система")
+' ====================== Внешние по отношению к контейнеру ======================
+System_Ext(dspPartner, "DSP-партнёр", "Отправляет bid-requests, получает bid-responses по OpenRTB")
+
+Container(dspProxy, "API Gateway", "Envoy", "Преобразование OpenRTB, аутентификация по X-API-Key, rate limiting, circuit breaker, logs, latency monitoring")
+Container(adServer, "Ad Server", "C++, Go", "Передаёт кандидатов, получает ставку и креатив")
+
+Container(biddingService, "Bid scoring", "C++", "Взвешивание ставок")
+Container(campaignService, "Campaign", "C++", "Бизнес-правила")
+Container(deliveryService, "DSP Delivery Service", "Node.js", "Формирует HTML/JS-разметку баннера для партнёра")
+Container(auctionServer, "Auction server", "Go", "Обновляет данные ставок и кампаний")
+
+ContainerQueue(auctionQueue, "Auction queue", "RabbitMQ", "Задания на обновление данных после аукциона")
+
 Container(alertManager, "Alert manager", "Управление алертами")
-
-ContainerDb(redis, "Redis cluster")
 ContainerDb(prom, "Prometheus", "Хранилище метрик")
 ContainerDb(elk, "ELK", "Хранилище логов и трассировок")
-ContainerQueue(queue, "Auction queue")
 
-Container(proxy, "Reverse Proxy", "Точка входа в систему")
-Container(api, "API Gateway", "Envoy", "Преобразование OpenRTB, аутентификация, circuit breaker, logs, rate limiting")
-Container(delivery, "Delivery Service")
+' ====================== Декомпозиция контейнера ======================
+Container_Boundary(engine, "Auction Engine") {
+    Component(controller, "Bid controller", "gRPC handler", "Приём bid-request, валидация, дедупликация по bid_id, сборка bid-response")
+    Component(orchestrator, "Auction orchestrator", "Оркестрация шагов аукциона и контроль дедлайна 60 мс")
 
-Boundary(service, "Auction engine instance", "container") {
-    Component(controller, "OpenRTB controller", "Обработка входящих запросов")
-    Component(business, "Business logic", "Логика обработки")
-    Component(bidder, "Bidder", "Взвешивание ставок")
-    Component(winner, "Winner", "Определение победителя")
-    Component(deliveryFacade, "Delivery facade", "Получение баннеров")
-    Component(templaterCB, "Circuit breaker", "Прерывания при отказах")
-    Component(updater, "Updater", "Обновление данных после аукциона")
-    Component(redisRetry, "Cache retryer", "Повторяет запросы в кэш", "3 линейных повтора по 10мс")
-    Component(queueRetry, "Queue retryer", "Повторяет запросы на запись")
-    Component(deliveryRetry, "Delivery retryer", "Повторяет запросы к сервису", "3 линейных повтора по 10мс")
-    Component(metrics, "Metrics publisher", "Точка сбора метрик сервиса")
-    Component(logger, "Logger", "Точка сбора логов сервиса")
+    Component(campaignFacade, "Campaign facade", "Получение применимых кампаний и бизнес-правил")
+    Component(biddingFacade, "Bidding facade", "Получение взвешенных ставок")
+    Component(deliveryFacade, "Delivery facade", "Получение креатива победителя")
+
+    Component(resilience, "Resilience kit", "Retry с экспоненциальной задержкой + jitter, circuit breaker, таймауты на каждый downstream-вызов")
+    Component(fallback, "Fallback provider", "Дефолтные и кешированные в памяти ставки при размыкании цепи или дедлайне")
+
+    Component(winner, "Winner resolver", "Расчёт победителя аукциона и цены клиринга")
+    Component(updater, "Auction updater", "Публикация задания на обновление данных и событий аукциона")
+
+    Component(metrics, "Metrics publisher", "Точка сбора метрик сервиса, гистограммы latency по этапам")
+    Component(logger, "Logger", "Точка сбора логов и трассировок")
 }
 
-Rel(dsp, proxy, "Bid requests / responses", "HTTPS / OpenRTB")
-Rel(proxy, api, "Проброс запросов", "HTTP")
-Rel(api, controller, "Проброс запросов", "gRPC")
-Rel(prom, api, "Сбор метрик", "HTTP")
-BiRel(api, elk, "Трассировка / сбор логов", "Stdout + HTTPS")
+' ====================== Входящий трафик ======================
+Rel(dspPartner, dspProxy, "Bid-requests / responses", "HTTPS / OpenRTB")
+Rel(adServer, dspProxy, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
+Rel(dspProxy, controller, "Проброс запросов", "gRPC")
+
+' ====================== Внутренние связи ======================
+Rel(controller, orchestrator, "Uses", "Internal call")
+Rel(orchestrator, campaignFacade, "Uses", "Internal call")
+Rel(orchestrator, biddingFacade, "Uses", "Internal call")
+Rel(orchestrator, winner, "Uses", "Internal call")
+Rel(orchestrator, deliveryFacade, "Uses", "Internal call")
+Rel(orchestrator, updater, "Uses", "Internal call")
+
+Rel(campaignFacade, resilience, "Политики устойчивости", "Internal call")
+Rel(biddingFacade, resilience, "Политики устойчивости", "Internal call")
+Rel(deliveryFacade, resilience, "Политики устойчивости", "Internal call")
+Rel(resilience, fallback, "Резервный ответ при размыкании цепи", "Internal call")
+Rel(fallback, orchestrator, "Дефолтная / кешированная ставка", "Internal call")
+
+' ====================== Исходящие вызовы ======================
+Rel(resilience, campaignService, "Обработка кампаний", "gRPC")
+Rel(resilience, biddingService, "Обработка ставок", "gRPC")
+Rel(resilience, deliveryService, "Передаёт победителя аукциона и получает креатив", "gRPC")
+Rel(updater, auctionQueue, "Задание на обновление данных после обработки", "producer")
+Rel(auctionQueue, auctionServer, "Задание на обновление данных после обработки", "consumer")
+
+' ====================== Наблюдаемость ======================
 Rel(prom, metrics, "Сбор метрик", "HTTP")
-Rel(api, alertManager, "Алерты при превышении latency/отказах", "HTTPS")
-
-Rel(controller, business, "Uses", "Internal call")
-Rel(controller, winner, "Uses", "Internal call")
-Rel(controller, bidder, "Uses", "Internal call")
-Rel(controller, deliveryFacade, "Uses", "Internal call")
-Rel(controller, updater, "Uses", "Internal call")
-BiRel(logger, elk, "Сбор логов", "Stdout")
-
-Rel(deliveryFacade, deliveryRetry, "Получение креативов", "Internal call")
-Rel(deliveryRetry, templaterCB, "Получение креативов", "Internal call")
-Rel(templaterCB, delivery, "Получение креативов", "gRPC")
-
-Rel(business, redisRetry, "Получение кампаний", "Internal call")
-Rel(bidder, redisRetry, "Получение ставок", "Internal call")
-Rel(redisRetry, redis, "Получение кампаний", "TCP")
-Rel(redisRetry, redis, "Получение ставок", "TCP")
-Rel(updater, queueRetry, "Задание на обновление данных", "Internal call")
-Rel(queueRetry, queue, "Задание на обновление данных", "TCP")
+Rel(prom, dspProxy, "Сбор метрик", "HTTP")
+BiRel(logger, elk, "Сбор логов и трассировок", "Stdout + HTTPS")
+BiRel(dspProxy, elk, "Трассировка / сбор логов", "Stdout + HTTPS")
+Rel(dspProxy, alertManager, "Алерты при превышении latency / отказах", "HTTPS")
+Rel(prom, alertManager, "Алерты по метрикам сервиса", "HTTPS")
 
 @enduml

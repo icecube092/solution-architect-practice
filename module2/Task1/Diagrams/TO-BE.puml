@@ -64,26 +64,45 @@ System_Boundary(system, "AdScale") {
     System_Boundary(auction, "Auction") {
         Container(dspProxy, "API Gateway", "Envoy", "Преобразование OpenRTB, аутентификация, circuit breaker, logs, rate limiting")
         Container(auctionServer, "Auction server", "Go, 3 реплики", "Обновляет данные по запросам рекламодателя")
-        Container(auctionEngine, "Auction Engine", "C++, 3 реплики", "Взвешивание ставок, бизнес-правила, расчёт победителя аукциона")
+        Container(auctionEngine, "Auction Engine", "C++, 3 реплики", "Расчёт победителя аукциона")
+        Container(bidScore, "Bid scoring", "C++, 3 реплики", "Взвешивание ставок")
+        Container(campaignService, "Campaign", "C++, 3 реплики", "Бизнес-правила")
+
         ContainerQueue(auctionQueue, "Auction queue", "RabbitMQ", "Задания от Auction Server")
 
-        System_Boundary(auctionDB, "Auction DB") {
-            ContainerDb(auctionDBMaster, "Master", "PostgreSQL", "Ставки и кампании")
-            ContainerDb(auctionDBReplica, "Replica", "PostgreSQL", "Ставки и кампании")
+        System_Boundary(bidDB, "Bid DB") {
+            ContainerDb(bidDBMaster, "Master", "PostgreSQL", "Ставки")
+            ContainerDb(bidDBReplica, "Replica", "PostgreSQL", "Ставки")
         }
 
-        System_Boundary(auctionCache, "Auction Cache") {
-            ContainerDb(auctionCacheMaster, "Master", "Redis", "Ставки и кампании")
-            ContainerDb(auctionCacheReplica, "Replica", "Redis", "Ставки и кампании")
+        System_Boundary(bidCache, "Bid Cache") {
+            ContainerDb(bidCacheMaster, "Master", "Redis", "Ставки")
+            ContainerDb(bidCacheReplica, "Replica", "Redis", "Ставки")
         }
 
-        Rel(auctionServer, auctionDBMaster, "Обновление данных от рекламодателя", "JDBC")
-        Rel(auctionServer, auctionCacheMaster, "Кэширование горячих данных ставок и кампаний", "JDBC")
-        Rel(auctionEngine, auctionDBReplica, "Читает ставки и кампании", "JDBC / Sync")
-        Rel(auctionEngine, auctionCacheReplica, "Читает ставки и кампании", "TCP / Sync")
+        System_Boundary(campaignDB, "Campaign DB") {
+            ContainerDb(campaignDBMaster, "Master", "PostgreSQL", "Кампании и бизнес-правила")
+            ContainerDb(campaignDBReplica, "Replica", "PostgreSQL", "Кампании и бизнес-правила")
+        }
+
+        System_Boundary(campaignCache, "Campaign Cache") {
+            ContainerDb(campaignCacheMaster, "Master", "Redis", "Кампании и бизнес-правила")
+            ContainerDb(campaignCacheReplica, "Replica", "Redis", "Кампании и бизнес-правила")
+        }
+
+        Rel(auctionServer, bidDBMaster, "Обновление ставок от рекламодателя", "JDBC")
+        Rel(auctionServer, campaignDBMaster, "Обновление кампаний от рекламодателя", "JDBC")
+        Rel(auctionServer, bidCacheMaster, "Кэширование горячих ставок", "TCP")
+        Rel(auctionServer, campaignCacheMaster, "Кэширование горячих кампаний", "TCP")
+        Rel(auctionEngine, bidScore, "Обработка ставок", "gRPC")
+        Rel(bidScore, bidDBReplica, "Читает ставки", "JDBC / Sync")
+        Rel(bidScore, bidCacheReplica, "Читает ставки", "TCP")
+        Rel(campaignService, campaignDBReplica, "Читает кампании", "JDBC / Sync")
+        Rel(campaignService, campaignCacheReplica, "Читает кампании", "TCP")
+        Rel(auctionEngine, campaignService, "Обработка кампаний", "gRPC")
         Rel(advertiserQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
-        Rel(adServer, auctionEngine, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
-        Rel(dspProxy, auctionEngine, "Bid-requests / responses", "gRPC")
+        Rel(adServer, dspProxy, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
+        Rel(dspProxy, auctionEngine, "Проброс запросов", "gRPC")
         Rel(auctionEngine, auctionQueue, "Задание на обновление данных после обработки", "producer")
         Rel(auctionQueue, auctionServer, "Задание на обновление данных после обработки", "consumer")
     }

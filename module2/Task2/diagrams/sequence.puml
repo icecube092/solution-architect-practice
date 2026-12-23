@@ -1,0 +1,81 @@
+@startuml
+
+title Bid-request от DSP: синхронный путь (OpenRTB снаружи, gRPC внутри)
+
+autonumber
+
+actor       "DSP-партнёр"        as dsp
+participant "API Gateway\n(Envoy)" as gw
+participant "Auction Engine"     as engine
+participant "Campaign"           as campaign
+database    "Campaign Cache\n(Redis replica)" as campaignCache
+database    "Campaign DB\n(PostgreSQL replica)" as campaignDb
+participant "Bid scoring"        as bidScore
+database    "Bid Cache\n(Redis replica)" as bidCache
+database    "Bid DB\n(PostgreSQL replica)" as bidDb
+participant "DSP Delivery Service" as delivery
+queue       "Auction queue\n(RabbitMQ)" as auctionQueue
+participant "Auction server"     as auctionServer
+
+== Приём запроса ==
+
+dsp -> gw ++ : POST /openrtb/2.5/bid\n**HTTPS / OpenRTB, JSON**
+
+gw -> gw : аутентификация по X-API-Key,\nrate limiting по партнёру
+
+alt ключ невалиден
+    gw --> dsp : 401 Unauthorized
+else лимит партнёра превышен
+    gw --> dsp : 429 Too Many Requests
+else запрос принят
+
+    gw -> engine ++ : BidRequest\n**gRPC / protobuf**
+
+    == Подбор ставки ==
+
+    engine -> campaign ++ : GetApplicableCampaigns\n**gRPC**
+    campaign -> campaignCache ++ : GET campaigns\n**TCP**
+    campaignCache --> campaign -- : горячие данные
+    opt промах кеша
+        campaign -> campaignDb : SELECT campaigns\n**JDBC**
+    end
+    campaign --> engine -- : подходящие кампании
+
+    engine -> bidScore ++ : ScoreBids\n**gRPC**
+    bidScore -> bidCache ++ : GET bids\n**TCP**
+    bidCache --> bidScore -- : ставки
+    opt промах кеша
+        bidScore -> bidDb : SELECT bids\n**JDBC**
+    end
+    bidScore --> engine -- : взвешенные ставки
+
+    engine -> engine : определение победителя
+
+    engine -> delivery ++ : GetCreative(winner)\n**gRPC**
+    delivery --> engine -- : HTML/JS-разметка баннера
+
+    == Пост-обработка и ответ ==
+
+    alt ставка рассчитана в срок
+        engine ->> auctionQueue : AuctionCompleted\n**AMQP, producer**
+        engine --> gw : BidResponse (adm)\n**gRPC / protobuf**
+        gw --> dsp : 200 OK, BidResponse\n**HTTPS / OpenRTB, JSON**
+
+        auctionQueue ->> auctionServer ++ : AuctionCompleted\n**AMQP, consumer**
+        auctionServer -> auctionServer : обновление ставок и кампаний
+        deactivate auctionServer
+
+    else дедлайн обработки истёк
+        engine -> engine : отмена аукциона по дедлайну
+        engine --> gw : NoBid\n**gRPC / protobuf**
+        gw --> dsp : 200 OK, no-bid\n**HTTPS / OpenRTB, JSON**
+
+    else Auction Engine не ответил за таймаут gateway
+        gw -> gw : отмена запроса по таймауту
+        gw --> dsp : 200 OK, no-bid\n**HTTPS / OpenRTB, JSON**
+    end
+    deactivate engine
+    deactivate gw
+end
+
+@enduml
