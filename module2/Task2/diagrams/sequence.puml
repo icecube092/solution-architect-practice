@@ -14,7 +14,7 @@ participant "Bid scoring"        as bidScore
 database    "Bid Cache\n(Redis replica)" as bidCache
 database    "Bid DB\n(PostgreSQL replica)" as bidDb
 participant "DSP Delivery Service" as delivery
-queue       "Auction queue\n(RabbitMQ)" as auctionQueue
+queue       "Auction queue\n(Kafka)" as auctionQueue
 participant "Auction server"     as auctionServer
 
 == Приём запроса ==
@@ -57,11 +57,11 @@ else запрос принят
     == Пост-обработка и ответ ==
 
     alt ставка рассчитана в срок
-        engine ->> auctionQueue : AuctionCompleted\n**AMQP, producer**
+        engine ->> auctionQueue : AuctionCompleted\n**Kafka producer**
         engine --> gw : BidResponse (adm)\n**gRPC / protobuf**
         gw --> dsp : 200 OK, BidResponse\n**HTTPS / OpenRTB, JSON**
 
-        auctionQueue ->> auctionServer ++ : AuctionCompleted\n**AMQP, consumer**
+        auctionQueue ->> auctionServer ++ : AuctionCompleted\n**Kafka consumer**
         auctionServer -> auctionServer : обновление ставок и кампаний
         deactivate auctionServer
 
@@ -76,6 +76,57 @@ else запрос принят
     end
     deactivate engine
     deactivate gw
+end
+
+@enduml
+
+
+@startuml
+
+title Win notice от DSP: учёт выигрыша и показа
+
+autonumber
+
+actor       "DSP-партнёр"        as dsp
+participant "API Gateway\n(Envoy)" as gw
+participant "Event Collector"    as collector
+queue       "Delivery queue\n(Kafka)" as deliveryQueue
+participant "Statistics Service" as stats
+participant "Financial Service"  as finance
+database    "Clickhouse"         as ch
+database    "Finance DB"         as financeDb
+
+== Уведомление о выигрыше ==
+
+dsp -> gw ++ : GET /win\n**HTTPS**, вызов nurl из BidResponse
+gw -> gw : аутентификация по X-API-Key,\nrate limiting
+gw -> collector ++ : WinNotice\n**gRPC**
+collector ->> deliveryQueue : WinRegistered\n**Kafka producer**
+collector --> gw -- : 204 No Content
+gw --> dsp -- : 204 No Content
+
+== Подтверждение показа ==
+
+dsp -> gw ++ : GET /billing\n**HTTPS**, вызов burl после рендера
+gw -> collector ++ : BillingNotice\n**gRPC**
+collector ->> deliveryQueue : ImpressionRegistered\n**Kafka producer**
+collector --> gw -- : 204 No Content
+gw --> dsp -- : 204 No Content
+
+== Независимые потребители ==
+
+group Consumer group: statistics
+    deliveryQueue ->> stats ++ : батч событий\n**Kafka consumer**
+    stats -> ch : пакетная вставка\n**TCP**
+    stats -> deliveryQueue : commit offset
+    deactivate stats
+end
+
+group Consumer group: billing
+    deliveryQueue ->> finance ++ : батч событий\n**Kafka consumer**
+    finance -> financeDb : списание бюджета\n**JDBC**
+    finance -> deliveryQueue : commit offset
+    deactivate finance
 end
 
 @enduml

@@ -14,8 +14,9 @@ Container(biddingService, "Bid scoring", "C++", "Взвешивание став
 Container(campaignService, "Campaign", "C++", "Бизнес-правила")
 Container(deliveryService, "DSP Delivery Service", "Node.js", "Формирует HTML/JS-разметку баннера для партнёра")
 Container(auctionServer, "Auction server", "Go", "Обновляет данные ставок и кампаний")
+Container(eventCollector, "Event Collector", "Go", "Приём win notice и billing notice от партнёра, вне пути аукциона")
 
-ContainerQueue(auctionQueue, "Auction queue", "RabbitMQ", "Задания на обновление данных после аукциона")
+ContainerQueue(auctionQueue, "Auction queue", "Kafka", "Задания на обновление данных после аукциона")
 
 Container(alertManager, "Alert manager", "Управление алертами")
 ContainerDb(prom, "Prometheus", "Хранилище метрик")
@@ -44,6 +45,8 @@ Container_Boundary(engine, "Auction Engine") {
 Rel(dspPartner, dspProxy, "Bid-requests / responses", "HTTPS / OpenRTB")
 Rel(adServer, dspProxy, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
 Rel(dspProxy, controller, "Проброс запросов", "gRPC")
+Rel(dspPartner, dspProxy, "Win notice / billing notice", "HTTPS / OpenRTB")
+Rel(dspProxy, eventCollector, "Проброс win notice / billing notice", "gRPC")
 
 ' ====================== Внутренние связи ======================
 Rel(controller, orchestrator, "Uses", "Internal call")

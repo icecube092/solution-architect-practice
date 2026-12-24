@@ -13,8 +13,8 @@ System_Ext(paymentGateway, "Платёжный шлюз", "Обработка п
 ' ====================== Система ======================
 System_Boundary(system, "AdScale") {
 
-    ContainerQueue(deliveryQueue, "Delivery queue", "RabbitMQ", "Показы/клики")
-    ContainerQueue(advertiserQueue, "Advertiser queue", "RabbitMQ", "Обновление данных от рекламодателя")
+    ContainerQueue(deliveryQueue, "Delivery queue", "Kafka", "Показы/клики")
+    ContainerQueue(advertiserQueue, "Advertiser queue", "Kafka", "Обновление данных от рекламодателя")
 
      System_Boundary(cabinet, "Advertiser") {
         Container(advertiserProxy, "API Gateway", "Envoy", "Преобразование HTTPS, аутентификация, circuit breaker, logs, rate limiting")
@@ -40,7 +40,7 @@ System_Boundary(system, "AdScale") {
     System_Boundary(ads, "Ads") {
         Container(adsProxy, "Advertiser handler", "Go", "Управление рекламой рекламодателем")
         Container(adServer, "Ad Server", "C++, Go, 3 реплики", "Определяет пользователя, подбирает кандидатов в рекламу")
-        ContainerQueue(adsQueue, "Ads queue", "RabbitMQ", "Задания от Ad Server")
+        ContainerQueue(adsQueue, "Ads queue", "Kafka", "Задания от Ad Server")
 
         System_Boundary(adsDB, "Ads DB") {
             ContainerDb(adsDBMaster, "Master", "PostgreSQL", "Таргетинг")
@@ -67,8 +67,9 @@ System_Boundary(system, "AdScale") {
         Container(auctionEngine, "Auction Engine", "C++, 3 реплики", "Расчёт победителя аукциона")
         Container(bidScore, "Bid scoring", "C++, 3 реплики", "Взвешивание ставок")
         Container(campaignService, "Campaign", "C++, 3 реплики", "Бизнес-правила")
+        Container(eventCollector, "Event Collector", "Go, 3 реплики", "Приём win notice и billing notice от партнёра")
 
-        ContainerQueue(auctionQueue, "Auction queue", "RabbitMQ", "Задания от Auction Server")
+        ContainerQueue(auctionQueue, "Auction queue", "Kafka", "Задания от Auction Server")
 
         System_Boundary(bidDB, "Bid DB") {
             ContainerDb(bidDBMaster, "Master", "PostgreSQL", "Ставки")
@@ -103,6 +104,8 @@ System_Boundary(system, "AdScale") {
         Rel(advertiserQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
         Rel(adServer, dspProxy, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
         Rel(dspProxy, auctionEngine, "Проброс запросов", "gRPC")
+        Rel(dspProxy, eventCollector, "Проброс win notice / billing notice", "gRPC")
+        Rel(eventCollector, deliveryQueue, "События выигрышей и показов", "producer")
         Rel(auctionEngine, auctionQueue, "Задание на обновление данных после обработки", "producer")
         Rel(auctionQueue, auctionServer, "Задание на обновление данных после обработки", "consumer")
     }
@@ -125,6 +128,7 @@ System_Boundary(system, "AdScale") {
         ContainerDb(statsDBReplica, "Replica", "Clickhouse", "Аналитика")
 
         Rel(deliveryQueue, statsService, "События показов/кликов", "consumer")
+        Rel(deliveryQueue, financialService, "События показов для списания бюджета", "consumer")
         Rel(statsService, statsDBMaster, "Пакетная запись событий", "TCP")
         Rel(analyticsService, statsDBReplica, "Тяжёлые аналитические запросы", "JDBC")
         Rel(adCabinet, analyticsService, "Запросы аналитики", "gRPC")
@@ -134,15 +138,8 @@ System_Boundary(system, "AdScale") {
 ' ====================== Внешние связи ======================
 
 Rel_U(dspPartner, dspProxy, "Bid-requests / responses", "HTTPS / OpenRTB")
+Rel_U(dspPartner, dspProxy, "Win notice / billing notice", "HTTPS / OpenRTB")
 Rel(financialService, paymentGateway, "Пополнение бюджета", "HTTPS / REST")
 
-
-note left of deliveryService
-  Не пишет показы в очередь, показы придут через "User Delivery Service"
-end note
-
-note right of advertiserQueue
-  Данные рекламодателя для показа рекламы могут обновляться с задержкой
-end note
 
 @enduml
