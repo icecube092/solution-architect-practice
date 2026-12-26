@@ -18,7 +18,7 @@ participant "Auction Engine"            as engine
 
 kafka ->> server ++ : advertiser.campaign (version)
 server -> dbMaster : UPSERT, если version новее
-server -> redis : Lua SET, если version новее, TTL 15 мин
+server -> redis : SET, если version новее, TTL 15 мин
 server -> kafka : commit offset
 deactivate server
 
@@ -31,7 +31,7 @@ deactivate finance
 financeDb ->> kafka : finance.budget
 kafka ->> server ++ : finance.budget (remaining, spend_rate, version)
 server -> dbMaster : обновление копии остатка
-server -> redis : Lua SET budget, TTL 30 мин
+server -> redis : SET budget, TTL 30 мин
 server -> kafka : commit offset
 deactivate server
 
