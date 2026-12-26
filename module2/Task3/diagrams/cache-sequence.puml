@@ -1,0 +1,59 @@
+@startuml
+
+title Кеш кампаний и бюджетов: обновление, чтение, прогрев
+
+autonumber
+
+queue       "Kafka"                     as kafka
+participant "Financial Service"         as finance
+database    "Finance DB"                as financeDb
+participant "Auction server"            as server
+database    "Campaign DB\n(master)"     as dbMaster
+database    "Campaign DB\n(replica)"    as dbReplica
+database    "Campaign Cache\n(Redis)"   as redis
+participant "Campaign"                  as campaign
+participant "Auction Engine"            as engine
+
+== Изменение кампании ==
+
+kafka ->> server ++ : advertiser.campaign (version)
+server -> dbMaster : UPSERT, если version новее
+server -> redis : SET, если version новее, TTL 15 мин
+server -> kafka : commit offset
+deactivate server
+
+== Изменение остатка бюджета ==
+
+kafka ->> finance ++ : delivery.impression
+finance -> financeDb : проводка + остаток + outbox\n**одна транзакция**
+finance -> kafka : commit offset
+deactivate finance
+financeDb ->> kafka : finance.budget
+kafka ->> server ++ : finance.budget (remaining, spend_rate, version)
+server -> dbMaster : обновление копии остатка
+server -> redis : SET budget, TTL 30 мин
+server -> kafka : commit offset
+deactivate server
+
+== Чтение в аукционе ==
+
+engine -> campaign ++ : GetApplicableCampaigns\n**gRPC**
+campaign -> redis ++ : список кампаний, MGET остатков,\nMGET кампаний
+redis --> campaign -- : кампании и остатки
+opt промах кеша
+    campaign -> dbReplica ++ : SELECT
+    dbReplica --> campaign -- : кампании и остатки
+end
+campaign -> campaign : отбор
+campaign --> engine -- : подходящие кампании
+
+== Прогрев пустого Redis ==
+
+server -> redis ++ : EXISTS cache:ready
+redis --> server --
+server -> dbReplica ++ : чтение пакетами: бюджеты, кампании
+dbReplica --> server -- : активные данные
+server -> redis : запись
+server -> redis : SET cache:ready
+
+@enduml

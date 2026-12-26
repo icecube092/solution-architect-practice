@@ -1,0 +1,103 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title Хранилища и потоки данных — AdScale (целевая схема)
+
+LAYOUT_LEFT_RIGHT()
+
+ContainerQueue(kafka, "Kafka", "3 брокера, RF=3", "Топики advertiser, auction, ads, delivery, finance")
+
+System_Boundary(auction, "Ставки и кампании (CQRS)") {
+    Container(auctionServer, "Auction server", "Go", "Команды: единственный пишет в базы и кеш")
+    Container(bidScore, "Bid scoring", "C++", "Запросы: ставки")
+    Container(campaignService, "Campaign", "C++", "Запросы: кампании и бюджеты")
+
+    ContainerDb(bidDBMaster, "Bid DB master", "PostgreSQL", "Ставки")
+    ContainerDb(bidDBReplica, "Bid DB replica x2", "PostgreSQL", "Ставки")
+    ContainerDb(bidCache, "Bid Cache", "Redis, master + 2 replica", "Ставки, TTL 15 мин")
+
+    ContainerDb(campaignDBMaster, "Campaign DB master", "PostgreSQL", "Кампании, правила, копия остатка")
+    ContainerDb(campaignDBReplica, "Campaign DB replica x2", "PostgreSQL", "Кампании, правила, копия остатка")
+    ContainerDb(campaignCache, "Campaign Cache", "Redis, master + 3 replica", "Кампании 15 мин, бюджеты 30 мин")
+
+    Rel(auctionServer, bidDBMaster, "Запись", "JDBC")
+    Rel(auctionServer, campaignDBMaster, "Запись", "JDBC")
+    Rel(auctionServer, bidCache, "Запись после commit", "TCP")
+    Rel(auctionServer, campaignCache, "Запись после commit", "TCP")
+    Rel(bidDBMaster, bidDBReplica, "Асинхронная репликация", "WAL")
+    Rel(campaignDBMaster, campaignDBReplica, "Асинхронная репликация", "WAL")
+    Rel(bidScore, bidCache, "Чтение с replica", "TCP")
+    Rel(bidScore, bidDBReplica, "Только промах кеша", "JDBC")
+    Rel(campaignService, campaignCache, "Чтение с replica", "TCP")
+    Rel(campaignService, campaignDBReplica, "Только промах кеша", "JDBC")
+}
+
+System_Boundary(ads, "Подбор кандидатов (CQRS)") {
+    Container(adsHandler, "Advertiser handler", "Go", "Команды")
+    Container(adServer, "Ad Server", "C++, Go", "Запросы")
+    ContainerDb(adsDBMaster, "Ads DB master", "PostgreSQL", "Таргетинг, профили")
+    ContainerDb(adsDBReplica, "Ads DB replica x2", "PostgreSQL", "Таргетинг, профили")
+    ContainerDb(adsCache, "Ads Cache", "Redis Cluster, 3 шарда", "Профили, ключ шардирования user_id")
+
+    Rel(adsHandler, adsDBMaster, "Запись", "JDBC")
+    Rel(adsHandler, adsCache, "Запись после commit", "TCP")
+    Rel(adsDBMaster, adsDBReplica, "Асинхронная репликация", "WAL")
+    Rel(adServer, adsCache, "Чтение с replica", "TCP")
+    Rel(adServer, adsDBReplica, "Только промах кеша", "JDBC")
+}
+
+System_Boundary(finances, "Финансы") {
+    Container(financialService, "Financial Service", "Go", "Списания и балансы")
+    ContainerDb(financeDBMaster, "Finance DB master", "PostgreSQL", "Балансы, проводки, outbox")
+    ContainerDb(financeDBReplica, "Finance DB replica x2", "PostgreSQL", "Резерв")
+
+    Rel(financialService, financeDBMaster, "Транзакции", "JDBC")
+    Rel(financeDBMaster, financeDBReplica, "Синхронная репликация, любая 1 из 2", "WAL")
+}
+
+System_Boundary(cabinet, "Кабинет") {
+    Container(adCabinet, "Advertiser Service", "Node.js", "Настройки рекламодателя")
+    ContainerDb(advertiserDB, "Advertiser DB", "PostgreSQL, master + replica", "Пользователи, настройки, outbox")
+
+    Rel(adCabinet, advertiserDB, "CRUD", "JDBC")
+}
+
+System_Boundary(stats, "Статистика и аналитика (CQRS)") {
+    Container(statsService, "Statistics Service", "Python", "Пакетная вставка")
+    Container(analyticsService, "Analytics Service", "Python", "Отчёты и агрегаты")
+
+    System_Boundary(shard1, "Шард 1, cityHash64(auction_id)") {
+        ContainerDb(ch1a, "Replica A", "ClickHouse", "stats, analytics")
+        ContainerDb(ch1b, "Replica B", "ClickHouse", "stats, analytics")
+    }
+    System_Boundary(shard2, "Шард 2, cityHash64(auction_id)") {
+        ContainerDb(ch2a, "Replica A", "ClickHouse", "stats, analytics")
+        ContainerDb(ch2b, "Replica B", "ClickHouse", "stats, analytics")
+    }
+
+    Rel(statsService, ch1a, "Вставка", "TCP")
+    Rel(statsService, ch2a, "Вставка", "TCP")
+    BiRel(ch1a, ch1b, "Репликация")
+    BiRel(ch2a, ch2b, "Репликация")
+    Rel(analyticsService, ch1b, "Отчёты", "TCP")
+    Rel(analyticsService, ch2b, "Отчёты", "TCP")
+}
+
+ContainerDb(backup, "Хранилище бэкапов", "S3, другой регион", "Копии и архив WAL")
+
+Rel(advertiserDB, kafka, "Настройки через outbox")
+Rel(financeDBMaster, kafka, "Остатки через outbox")
+Rel(kafka, auctionServer, "Настройки, остатки, итоги аукционов", "consumer")
+Rel(kafka, adsHandler, "Настройки, обновление профилей", "consumer")
+Rel(kafka, financialService, "Показы", "consumer")
+Rel(kafka, statsService, "Показы, клики, выигрыши", "consumer")
+
+Rel(bidDBMaster, backup, "WAL + копии")
+Rel(campaignDBMaster, backup, "WAL + копии")
+Rel(adsDBMaster, backup, "WAL + копии")
+Rel(financeDBMaster, backup, "WAL + копии")
+Rel(advertiserDB, backup, "WAL + копии")
+Rel(ch1b, backup, "Копия раз в сутки")
+Rel(ch2b, backup, "Копия раз в сутки")
+
+@enduml
