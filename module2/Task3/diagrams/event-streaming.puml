@@ -1,0 +1,66 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title Потоковая обработка событий — топики и группы потребителей
+
+LAYOUT_LEFT_RIGHT()
+
+System_Boundary(producers, "Producers") {
+    Container(adCabinet, "Advertiser Service", "Node.js, outbox + Debezium", "Настройки кампаний и ставок")
+    Container(financeOut, "Financial Service", "Go, outbox + Debezium", "Остатки бюджета")
+    Container(eventCollector, "Event Collector", "Go", "Win notice и billing notice")
+    Container(userDelivery, "User Delivery Service", "Node.js", "Показы и клики")
+    Container(auctionEngine, "Auction Engine", "C++", "Итоги аукционов")
+    Container(adServer, "Ad Server", "C++, Go", "Обновление профилей")
+}
+
+System_Boundary(kafka, "Kafka: 3 брокера, RF=3, min.insync.replicas=2") {
+    ContainerQueue(tCampaign, "advertiser.campaign.v1", "6 партиций, campaign_id", "compact")
+    ContainerQueue(tBid, "advertiser.bid.v1", "6 партиций, campaign_id", "compact")
+    ContainerQueue(tBudget, "finance.budget.v1", "6 партиций, campaign_id", "compact")
+    ContainerQueue(tWin, "delivery.win.v1", "12 партиций, campaign_id", "7 дней")
+    ContainerQueue(tImpression, "delivery.impression.v1", "12 партиций, campaign_id", "7 дней")
+    ContainerQueue(tClick, "delivery.click.v1", "12 партиций, campaign_id", "7 дней")
+    ContainerQueue(tAuction, "auction.completed.v1", "24 партиции, auction_id", "6 часов")
+    ContainerQueue(tAds, "ads.targeting.v1", "24 партиции, user_id", "6 часов")
+}
+
+Container(registry, "Schema Registry", "Avro", "Совместимость BACKWARD_TRANSITIVE")
+
+System_Boundary(consumers, "Consumer groups") {
+    Container(gConfig, "auction-config", "Auction server", "Обновление ставок и кампаний")
+    Container(gAdsConfig, "ads-config", "Advertiser handler", "Обновление таргетинга")
+    Container(gBudget, "auction-budget", "Auction server", "Остаток бюджета в аукционе")
+    Container(gBilling, "billing", "Financial Service", "Списание бюджета")
+    Container(gStats, "statistics", "Statistics Service", "Пакетная вставка в ClickHouse")
+    Container(gAuctionStats, "auction-stats", "Auction server", "Счётчики темпа показов")
+    Container(gAdsFeedback, "ads-feedback", "Advertiser handler", "Обновление профилей")
+}
+
+ContainerQueue(dlq, "<топик>.<группа>.dlq", "Kafka", "Ошибочные сообщения всех групп, 30 дней")
+
+Rel(adCabinet, tCampaign, "acks=all")
+Rel(adCabinet, tBid, "acks=all")
+Rel(financeOut, tBudget, "acks=all")
+Rel(eventCollector, tWin, "acks=all")
+Rel(eventCollector, tImpression, "acks=all")
+Rel(userDelivery, tImpression, "acks=all")
+Rel(userDelivery, tClick, "acks=all")
+Rel(auctionEngine, tAuction, "acks=1")
+Rel(adServer, tAds, "acks=1")
+
+Rel(tCampaign, gConfig, "consumer")
+Rel(tCampaign, gAdsConfig, "consumer")
+Rel(tBid, gConfig, "consumer")
+Rel(tBudget, gBudget, "consumer")
+Rel(tImpression, gBilling, "consumer")
+Rel(tWin, gStats, "consumer")
+Rel(tImpression, gStats, "consumer")
+Rel(tClick, gStats, "consumer")
+Rel(tAuction, gAuctionStats, "consumer")
+Rel(tAds, gAdsFeedback, "consumer")
+
+Rel(gBilling, dlq, "Ошибка в сообщении")
+Rel(gStats, dlq, "Ошибка в сообщении")
+
+@enduml

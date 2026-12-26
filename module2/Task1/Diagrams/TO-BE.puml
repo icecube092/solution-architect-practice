@@ -15,6 +15,7 @@ System_Boundary(system, "AdScale") {
 
     ContainerQueue(deliveryQueue, "Delivery queue", "Kafka", "Показы/клики")
     ContainerQueue(advertiserQueue, "Advertiser queue", "Kafka", "Обновление данных от рекламодателя")
+    ContainerQueue(financeQueue, "Finance queue", "Kafka", "Остатки бюджетов")
 
      System_Boundary(cabinet, "Advertiser") {
         Container(advertiserProxy, "API Gateway", "Envoy", "Преобразование HTTPS, аутентификация, circuit breaker, logs, rate limiting")
@@ -31,10 +32,15 @@ System_Boundary(system, "AdScale") {
 
      System_Boundary(finances, "Finances") {
         Container(financialService, "Financial Service", "Go", "Списание средств, выставление счетов, управление балансами")
-        ContainerDb(financialDB, "Finance DB", "PostgreSQL", "Финансы")
+
+        System_Boundary(financeDB, "Finance DB") {
+            ContainerDb(financialDB, "Master", "PostgreSQL", "Финансы")
+            ContainerDb(financialDBReplica, "Replica", "PostgreSQL", "Финансы")
+        }
 
         Rel(adCabinet, financialService, "Управление финансами", "gRPC")
         Rel(financialService, financialDB, "Транзакции и балансы", "JDBC")
+        Rel(financialService, financeQueue, "Остаток бюджета после списания", "producer")
      }
 
     System_Boundary(ads, "Ads") {
@@ -102,6 +108,7 @@ System_Boundary(system, "AdScale") {
         Rel(campaignService, campaignCacheReplica, "Читает кампании", "TCP")
         Rel(auctionEngine, campaignService, "Обработка кампаний", "gRPC")
         Rel(advertiserQueue, auctionServer, "Обновление ставок и кампаний", "consumer")
+        Rel(financeQueue, auctionServer, "Обновление остатка бюджета кампаний", "consumer")
         Rel(adServer, dspProxy, "Передаёт кандидатов, получает ставку и креатив", "gRPC")
         Rel(dspProxy, auctionEngine, "Проброс запросов", "gRPC")
         Rel(dspProxy, eventCollector, "Проброс win notice / billing notice", "gRPC")
@@ -122,7 +129,7 @@ System_Boundary(system, "AdScale") {
     }
 
     System_Boundary(stats, "Stats and analytics") {
-        Container(analyticsService, "Analytics Service", "Python", "Аналитические SQL-запросы по production-БД")
+        Container(analyticsService, "Analytics Service", "Python", "Аналитические запросы к реплике Clickhouse")
         Container(statsService, "Statistics Service", "Python", "Запись кликов и показов")
         ContainerDb(statsDBMaster, "Master", "Clickhouse", "Аналитика")
         ContainerDb(statsDBReplica, "Replica", "Clickhouse", "Аналитика")

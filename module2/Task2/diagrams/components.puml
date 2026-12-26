@@ -32,7 +32,7 @@ Container_Boundary(engine, "Auction Engine") {
     Component(deliveryFacade, "Delivery facade", "Получение креатива победителя")
 
     Component(resilience, "Resilience kit", "Retry с экспоненциальной задержкой + jitter, circuit breaker, таймауты на каждый downstream-вызов")
-    Component(fallback, "Fallback provider", "Дефолтные и кешированные в памяти ставки при размыкании цепи или дедлайне")
+    Component(fallback, "Fallback provider", "Дефолтная ставка или nobid при размыкании цепи или дедлайне")
 
     Component(winner, "Winner resolver", "Расчёт победителя аукциона и цены клиринга")
     Component(updater, "Auction updater", "Публикация задания на обновление данных и событий аукциона")
@@ -60,7 +60,7 @@ Rel(campaignFacade, resilience, "Политики устойчивости", "In
 Rel(biddingFacade, resilience, "Политики устойчивости", "Internal call")
 Rel(deliveryFacade, resilience, "Политики устойчивости", "Internal call")
 Rel(resilience, fallback, "Резервный ответ при размыкании цепи", "Internal call")
-Rel(fallback, orchestrator, "Дефолтная / кешированная ставка", "Internal call")
+Rel(fallback, orchestrator, "Дефолтная ставка / nobid", "Internal call")
 
 ' ====================== Исходящие вызовы ======================
 Rel(resilience, campaignService, "Обработка кампаний", "gRPC")

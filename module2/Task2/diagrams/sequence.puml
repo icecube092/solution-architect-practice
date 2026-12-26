@@ -95,12 +95,15 @@ participant "Statistics Service" as stats
 participant "Financial Service"  as finance
 database    "Clickhouse"         as ch
 database    "Finance DB"         as financeDb
+queue       "Finance queue\n(Kafka)" as financeQueue
+participant "Auction server"     as auctionServer
+database    "Campaign DB,\nCampaign Cache" as campaignStore
 
 == Уведомление о выигрыше ==
 
 dsp -> gw ++ : GET /win\n**HTTPS**, вызов nurl из BidResponse
 gw -> gw : аутентификация по X-API-Key,\nrate limiting
-gw -> collector ++ : WinNotice\n**gRPC**
+gw -> collector ++ : WinNotice (cid, ts, price)\n**gRPC**
 collector ->> deliveryQueue : WinRegistered\n**Kafka producer**
 collector --> gw -- : 204 No Content
 gw --> dsp -- : 204 No Content
@@ -108,7 +111,7 @@ gw --> dsp -- : 204 No Content
 == Подтверждение показа ==
 
 dsp -> gw ++ : GET /billing\n**HTTPS**, вызов burl после рендера
-gw -> collector ++ : BillingNotice\n**gRPC**
+gw -> collector ++ : BillingNotice (cid, ts, price)\n**gRPC**
 collector ->> deliveryQueue : ImpressionRegistered\n**Kafka producer**
 collector --> gw -- : 204 No Content
 gw --> dsp -- : 204 No Content
@@ -126,7 +129,14 @@ group Consumer group: billing
     deliveryQueue ->> finance ++ : батч событий\n**Kafka consumer**
     finance -> financeDb : списание бюджета\n**JDBC**
     finance -> deliveryQueue : commit offset
+    finance ->> financeQueue : BudgetChanged\n**Kafka producer**
     deactivate finance
 end
+
+== Обновление остатка в аукционе ==
+
+financeQueue ->> auctionServer ++ : BudgetChanged\n**Kafka consumer**
+auctionServer -> campaignStore : остаток бюджета кампании\n**JDBC, TCP**
+deactivate auctionServer
 
 @enduml
